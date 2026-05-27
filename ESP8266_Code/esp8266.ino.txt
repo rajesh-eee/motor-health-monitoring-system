@@ -1,0 +1,35 @@
+#define BLYNK_TEMPLATE_ID "YOUR_ID"
+#define BLYNK_TEMPLATE_NAME "Motor-Health-monitoring-system"
+#define BLYNK_AUTH_TOKEN "YOUR_TOKEN"
+
+#include <ESP8266WiFi.h>
+#include <BlynkSimpleEsp8266.h>
+
+char ssid[] = "YOUE_WIFI";     
+char pass[] = "YOUR_PASSWORD";
+
+void setup() {
+  Serial.begin(9600);
+  Blynk.begin(BLYNK_AUTH_TOKEN, ssid, pass);
+}
+
+void loop() {
+  Blynk.run();
+
+  if (Serial.available()) {
+    String data = Serial.readStringUntil('\n');
+    int c1 = data.indexOf(',');
+    int c2 = data.indexOf(',', c1 + 1);
+    int c3 = data.indexOf(',', c2 + 1);
+    int c4 = data.indexOf(',', c3 + 1);
+
+    if (c1 > 0) {
+      Blynk.virtualWrite(V0, data.substring(0, c1));         // Voltage
+      Blynk.virtualWrite(V1, data.substring(c1 + 1, c2));    // Current
+      Blynk.virtualWrite(V2, data.substring(c2 + 1, c3));    // Temperature
+      Blynk.virtualWrite(V3, data.substring(c3 + 1, c4));    // RPM
+      Blynk.virtualWrite(V4, data.substring(c4 + 1));        // Status Msg
+    }
+  }
+}
+

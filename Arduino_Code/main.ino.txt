@@ -1,0 +1,139 @@
+#include <SoftwareSerial.h>
+#include <DHT.h>
+#include <LiquidCrystal_I2C.h>
+
+// Pins
+#define ESP_RX 10
+#define ESP_TX 11
+#define DHTPIN 2
+#define HALL_PIN 3
+#define RELAY_PIN 4
+#define ENA 5
+#define BUZZER 6
+#define IN1 7
+#define IN2 8
+#define CURR_PIN A0
+#define VOLT_PIN A1
+
+SoftwareSerial espSerial(ESP_RX, ESP_TX);
+DHT dht(DHTPIN, DHT11);
+LiquidCrystal_I2C lcd(0x27, 16, 2);
+
+// Variables
+volatile int pulses = 0;
+float currentLimit = 1000.0; 
+int targetSpeed = 0, currentSpeed = 0; 
+bool motorOn = false;
+unsigned long lastUpdate = 0;
+String activeFault = "SYSTEM OK";
+String lastFault = "NONE"; // Stores the history
+
+void countPulse() {
+  static unsigned long last_time = 0;
+  unsigned long now = millis();
+  if (now - last_time > 10) { // Debounce filter for noise
+    pulses++;
+  }
+  last_time = now;
+}
+
+void setup() {
+  Serial.begin(9600);
+  espSerial.begin(9600);
+  dht.begin();
+  lcd.init();
+  lcd.backlight();
+  
+  pinMode(RELAY_PIN, OUTPUT);
+  pinMode(BUZZER, OUTPUT);
+  pinMode(ENA, OUTPUT);
+  pinMode(IN1, OUTPUT);
+  pinMode(IN2, OUTPUT);
+  pinMode(HALL_PIN, INPUT_PULLUP);
+  attachInterrupt(digitalPinToInterrupt(HALL_PIN), countPulse, FALLING);
+
+  digitalWrite(RELAY_PIN, HIGH);
+  lcd.print("SYSTEM READY");
+  delay(1500);
+}
+
+void loop() {
+  if (millis() - lastUpdate > 1000) {
+    // 1. Precise Calculations
+    float voltage = (analogRead(VOLT_PIN) * 5.0 / 1024.0) * 5.0; 
+    float rawCurrV = (analogRead(CURR_PIN) * 5.0 / 1024.0);
+    float current = ((rawCurrV - 2.508) / 0.185) * 1000.0; // Adjusted offset to 2.508 for better zeroing
+    if (abs(current) < 35) current = 0; // Filter noise below 35mA
+    
+    float temp = dht.readTemperature();
+    int rpm = (pulses * 30); pulses = 0;
+    if (rpm > 5000) rpm = 0; // Filter impossible RPM noise spikes
+
+    // 2. Fault Logic
+    activeFault = "SYSTEM OK";
+    bool trip = false;
+
+    if (current > 500) { activeFault = "SHORT CIRCUIT"; trip = true; }
+    else if (current > currentLimit) { activeFault = "OVERLOAD"; trip = true; }
+    else if (voltage < 9.0 && motorOn) { activeFault = "LOW VOLTAGE"; }
+    else if (temp > 37.0) { activeFault = "HIGH TEMP"; trip = true; }
+
+    if (trip) {
+      lastFault = activeFault; // Save to memory
+      motorOn = false;
+      digitalWrite(RELAY_PIN, HIGH);
+      digitalWrite(BUZZER, HIGH);
+    } else {
+      digitalWrite(BUZZER, LOW);
+    }
+
+    // 3. Smart Display Logic
+    lcd.clear();
+    if (motorOn) {
+      // Show only readings when running
+      lcd.setCursor(0,0);
+      lcd.print("V:"); lcd.print(voltage,1);
+      lcd.print(" I:"); lcd.print((int)current);
+      lcd.setCursor(0,1);
+      lcd.print("T:"); lcd.print((int)temp);
+      lcd.print(" R:"); lcd.print(rpm);
+    } else {
+      // Show Last Fault memory when stopped
+      lcd.setCursor(0,0);
+      lcd.print("MOTOR STOPPED:");
+      lcd.setCursor(0,1);
+      lcd.print(""); lcd.print(lastFault);
+    }
+
+    // 4. Send to Blynk
+    espSerial.print(voltage); espSerial.print(",");
+    espSerial.print(current); espSerial.print(",");
+    espSerial.print(temp); espSerial.print(",");
+    espSerial.print(rpm); espSerial.print(",");
+    espSerial.println(activeFault);
+
+    lastUpdate = millis();
+  }
+
+  // Soft Start
+  if (motorOn) {
+    digitalWrite(RELAY_PIN, LOW);
+    digitalWrite(IN1, HIGH);
+    digitalWrite(IN2, LOW);
+    if (currentSpeed < targetSpeed) { currentSpeed += 5; delay(15); }
+    if (currentSpeed > targetSpeed) { currentSpeed -= 5; }
+    analogWrite(ENA, currentSpeed);
+  } else {
+    currentSpeed = 0;
+    analogWrite(ENA, 0);
+    digitalWrite(RELAY_PIN, HIGH);
+  }
+
+  // Receive from Blynk
+  if (espSerial.available()) {
+    String cmd = espSerial.readStringUntil('\n');
+    if (cmd.startsWith("L:")) currentLimit = cmd.substring(2).toFloat();
+    if (cmd.startsWith("S:")) targetSpeed = cmd.substring(2).toInt();
+    if (cmd.startsWith("P:")) motorOn = cmd.substring(2).toInt();
+  }
+}
